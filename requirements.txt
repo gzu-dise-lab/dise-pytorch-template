@@ -1,0 +1,4 @@
+# 官方训练示例。平台优先使用已满足下列约束的 PyTorch / CUDA 环境。
+torch>=2.2,<3
+pytorch-ignite==0.5.5
+Pillow>=10,<13

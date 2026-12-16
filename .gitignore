@@ -1,0 +1,17 @@
+# 本地环境
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+.env
+
+# 平台上传也会读取这些规则。请把私有数据和输入权重作为独立材料提供。
+/data/
+/runs/
+/.gzu-dise/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
