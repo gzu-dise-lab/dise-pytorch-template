@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from framework.adapters import runtime
+from framework.api import runtime
 
 
 class RuntimeTests(unittest.TestCase):

@@ -4,7 +4,7 @@ import argparse
 import csv
 from pathlib import Path
 
-from framework.api import Protocol, Result, compare, input_path, read_predictions, write_report
+from framework.api import Protocol, Result, compare, input_path, read_predictions, reporter, write_report
 
 
 def _read(args: argparse.Namespace) -> list[Result]:
@@ -59,6 +59,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = compare(_read(args), intersection=args.intersection)
         write_report(report, args.out)
+        # 新目录写入成功后再记录，保留已有目录的内容。
+        with reporter(args.out).task("comparison") as task:
+            task.update("comparing", report=args.out / "report.json", metrics={
+                "comparison.pairs": len(report["pairs"]),
+                "comparison.blocked": sum(bool(pair["issues"]) for pair in report["pairs"]),
+            })
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))
 

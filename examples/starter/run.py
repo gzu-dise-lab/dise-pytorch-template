@@ -7,7 +7,7 @@ import torch
 from torch import Tensor, nn
 from torch.optim import Optimizer
 
-from framework.api import Protocol, evaluate, fit, runtime, save_weights, write_predictions
+from framework.api import Protocol, evaluate, fit, reporter, runtime, save_weights, write_predictions
 
 
 def step(model: nn.Module, batch: tuple[Tensor, Tensor],
@@ -44,27 +44,35 @@ def main() -> None:
     inputs = [("a", torch.tensor([-1., -1.])), ("b", torch.tensor([1., 1.]))]
     targets = {"a": 0, "b": 1}
 
-    model = nn.Linear(2, 2).to(ctx.device)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.5)
-    history = fit(model, [(train_x, train_y)], optimizer, step=step, epochs=1, device=ctx.device)
-    save_weights(model, ctx.output_dir / "weights.pt")
-    model.eval()
+    report = reporter(ctx, precision="float32")
+    with report.task("linear") as task:
+        model = nn.Linear(2, 2).to(ctx.device)
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.5)
+        history = fit(model, [(train_x, train_y)], optimizer, step=step,
+                      epochs=1, device=ctx.device, task=task)
+        weights = ctx.output_dir / "weights.pt"
+        save_weights(model, weights)
+        task.update("evaluating", weights=weights)
+        model.eval()
 
-    @torch.inference_mode()
-    def predict(point: Tensor) -> int:
-        logits = model(point.to(ctx.device))
-        if not torch.isfinite(logits).all():
-            raise FloatingPointError("预测得分非有限")
-        return int(logits.argmax().item())
+        @torch.inference_mode()
+        def predict(point: Tensor) -> int:
+            logits = model(point.to(ctx.device))
+            if not torch.isfinite(logits).all():
+                raise FloatingPointError("预测得分非有限")
+            return int(logits.argmax().item())
 
-    result = evaluate(
-        Path(__file__).parent.name, predict, inputs, targets=targets,
-        protocol=Protocol("synthetic-points", "test", "classification",
-                          version="1", labels=("0", "1")),
-        metadata={"seed": args.seed, "device": ctx.device, "history": history,
-                  "weights": "weights.pt", "model": str(model), "inference": "argmax"},
-    )
-    print("预测文件", write_predictions(result, ctx.output_dir / "predictions.json"))
+        result = evaluate(
+            Path(__file__).parent.name, predict, inputs, targets=targets,
+            protocol=Protocol("synthetic-points", "test", "classification",
+                              version="1", labels=("0", "1")),
+            metadata={"seed": args.seed, "device": ctx.device, "history": history,
+                      "weights": "weights.pt", "model": str(model), "inference": "argmax"},
+        )
+        path = write_predictions(result, ctx.output_dir / "predictions.json")
+        task.update("evaluating", predictions=path, split="test", count=len(inputs),
+                    metrics={"test.accuracy": result.value})
+        print("预测文件", path)
 
 
 if __name__ == "__main__":

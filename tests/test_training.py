@@ -9,7 +9,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from framework.training import fit, load_weights, save_weights
+from framework.api import fit, load_weights, save_weights
 
 
 def setup_run():

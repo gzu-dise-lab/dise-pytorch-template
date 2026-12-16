@@ -2,6 +2,8 @@
 
 用户项目从 `framework.api` 导入所需函数。需要什么就用什么。仅比较已有预测时，Python 标准库就足够了。读写 PyTorch 权重需要 PyTorch，调用 `fit` 时才加载 Ignite。所有脚本都从模板根目录启动。
 
+**更新已有项目。** 原来从 `framework.api` 导入的脚本可沿用原调用方式。若早期脚本直接从 `framework.adapters` 导入 `runtime` 或从 `framework.training` 导入 `fit`，请改为从 `framework.api` 导入这两个函数。公共入口会为训练器提供设备状态读写和可选的进度记录。
+
 | 想做的事 | 可直接阅读的实现 |
 |---|---|
 | 只换模型 | [两层感知机](../examples/mlp.py)与[卷积网络](../examples/cnn.py) |
@@ -17,15 +19,60 @@
 
 | 属性 | 含义 |
 |---|---|
-| `device` | `auto` 优先选择可见 CUDA 设备，否则使用 CPU。可指定 `cpu`、`cuda`、`cuda:N`。编号在当前进程可见的设备中解释 |
+| `device` | `auto` 优先选择可见 CUDA 设备，通常在没有可用卡时使用 CPU。平台明确分配了卡时按下文规则处理。可指定 `cpu`、`cuda`、`cuda:N`，编号以当前进程可见的设备为准 |
 | `data_dir`、`has_data` | 显式路径优先，其次是 `GZU_DISE_DATA_DIR`。均未提供时前者为相对路径 `data`，后者为假。是否启用合成数据由项目决定 |
 | `output_dir` | 在显式 `out`、平台结果目录 `GZU_DISE_RESULTS_DIR` 或本地 `runs` 下新建的独立子目录。每次调用获得不同目录 |
 | `run_id` | 平台给出的 `GZU_DISE_RUN_ID`，本地运行时使用本次输出目录名 |
 | `world_size`、`rank`、`local_rank` | 读取外部启动器的进程信息。缺省为 1、0、0 |
 
+当 `GZU_DISE_RUN_ID` 非空，且 `CUDA_VISIBLE_DEVICES` 非空并且取值不属于 `-1`、`none`、`nodevfiles`、`void`（忽略大小写）时，`auto` 要求使用 CUDA，设备不可用会报错。用 `ctx.device` 查看实际选择，用 `device_info(ctx.device)["device_name"]` 查看设备名称。`cuda_version` 表示构建 PyTorch 时使用的 CUDA 版本，即使本次选择 CPU 也可能有值。
+
 正式示例支持 CPU 和单进程 CUDA。运行环境只读取分配结果。多进程训练需要项目自己初始化通信、配置分片、去除评估中的重复样本并汇总指标。已由平台启动进程时无需再次调用启动器。
 
 只解析输入文件而无需创建结果目录时，可用 `input_path("@data/models/a.pt")`。前缀指向外部数据根目录，本地缺省为 `data/`。若已获得运行环境，调用 `input_path(path, ctx.data_dir)` 可沿用显式指定的根目录。普通路径按原样返回。模板的权重、检查点和独立对比命令都使用同一套规则。
+
+## 实验摘要和指标历史
+
+每次运行创建一个 `reporter`，同一输出目录由一个进程写入。假设已有 `ctx = runtime()`、放在 `ctx.device` 上的模型 `model`、对应的优化器 `optimizer`、数据加载器 `loader` 和损失函数 `loss_fn`。示例使用 FP32，`precision` 请按实际计算精度填写，不确定时可省略。
+
+```python
+from framework.api import fit, reporter
+
+report = reporter(ctx, precision="float32")
+with report.task("baseline") as task:
+    history = fit(model, loader, optimizer, loss_fn, epochs=3, device=ctx.device,
+                  checkpoint=ctx.output_dir / "checkpoint.pt", task=task)
+```
+
+传入 `task` 后，`fit` 自动记录已完成轮数 `epoch_completed`、目标总轮数 `epochs_total`、累计批次数 `step` 和每轮的 `train.loss`。长轮次中，批次结束时若距上次报告已满 5 秒，则更新一次步数。每轮结束和检查点写完时都会立即更新。省略 `task` 时，训练器不创建实验记录。
+
+续训时轮数和步数接着原进度累计，返回的 `history` 只含本次执行的各轮记录。末轮检查点写完后，摘要才记录 `checkpoint.path` 和保存时的轮数、步数。查看恢复位置时请以这组进度为准。
+
+已有独立训练循环时，可以直接指定本次专用的输出目录 `out`，这样不会探测设备。下面假设项目的 `train_one_epoch()` 每次完成一轮，返回该轮的平均损失和批次数。
+
+```python
+from framework.api import reporter
+
+report = reporter(out, precision="float32")
+with report.task("custom") as task:
+    step = 0
+    for epoch in range(1, 4):
+        loss, batches = train_one_epoch()
+        step += batches
+        task.update("training", epoch_completed=epoch, epochs_total=3,
+                    step=step, metrics={"train.loss": float(loss)})
+```
+
+每个任务标识在本次运行中唯一。只在 `with` 内更新该任务，正常退出时记为 `completed`，异常离开时记为 `failed` 并继续抛出异常。已有的摘要和历史文件不会被覆盖，重复创建记录器会报错。
+
+任务阶段只描述框架已经观察到的进度。进程突然终止时，摘要可能停留在最后一次成功写入的阶段。独立的 `compare.py` 在写出报告后才登记对比结果，`comparison.blocked` 记录无法比较的配对数。判断作业是否成功仍要查看进程退出码和平台作业状态。
+
+| 文件 | 如何读取 |
+|---|---|
+| `dise.json` | 原子替换的最新摘要，含 `schema`（`dise.experiment.v1`）、`run_id`、`updated_at`、`tasks` 和可用的设备与精度信息。按任务标识查看 `phase`、进度、各指标最新值、评估范围 `split` 和 `count` 及文件位置 |
+| `metrics.jsonl` | 每次提供新指标时追加一行 JSON，含 `updated_at`、`run_id`、`task_id`、`phase`、本次的 `metrics`，以及已知的 `epoch_completed` 和 `step`。只更新阶段或文件时不追加 |
+
+向 `task.update` 传入 `weights`、`checkpoint`、`predictions` 或 `report` 时，文件须已写完且位于本次输出目录内。传入的相对路径从工作目录解析，摘要中的路径相对于 `dise.json` 所在目录。纯权重用 `weights` 记录。外部输入路径、原始样本和标签请勿写入任务名或指标名。
 
 ## 训练和权重
 

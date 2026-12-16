@@ -26,6 +26,8 @@ python run.py
 
 | 文件 | 用途 |
 |---|---|
+| `dise.json` | 各任务当前阶段、已完成的轮数与步数、最新指标、已保存文件的位置 |
+| `metrics.jsonl` | 按时间追加的各任务指标，可在训练结束后还原曲线 |
 | `run.json` | 设备、样本数、数据版本、模型、操作来源，以及训练时的损失记录 |
 | `cnn/weights.pt` | 纯模型参数，供推理、复评或初始化 |
 | `cnn/checkpoint.pt` | 末轮训练状态，包含优化器、轮数、步数和随机状态，可续训 |
@@ -33,6 +35,12 @@ python run.py
 | `comparison/report.json` | 各方法原始成绩、配对范围、差值、分歧和逐样本记录 |
 
 MLP 也会生成相应文件。只运行一个模型时省略对比目录。每次运行在 `runs/` 或指定的输出根目录下新建独立子目录，保留历史结果。
+
+### 训练期间查看进度
+
+打开控制台打印的输出目录，查看 `dise.json`。例如，`tasks.cnn.epoch_completed` 表示已经训练完的轮数，`tasks.cnn.checkpoint.epoch_completed` 表示已写入检查点的轮数。当前标准训练器只在末轮完成后保存检查点。仅看到进度，不能据此恢复训练。
+
+官方训练示例和独立对比命令自动生成摘要和历史。已有脚本可以继续按原方式运行，也可以用 [`reporter` 接入自己的指标](docs/api.md#实验摘要和指标历史)。这些记录直接写入本次输出目录，本地运行无需连接平台。模板提供可供平台读取的文件，平台页面是否展示由平台版本决定。
 
 ## 做自己的实验
 
@@ -99,11 +107,11 @@ python compare.py a.csv b.csv --dataset pavement --version v1 --split test --tas
 ## 在 GZU-DISE 上运行
 
 1. 上传整个模板目录，工作目录选包含 `run.py`、`framework/` 和 `examples/` 的目录。选择项目的 `requirements.txt`，首次演示无需上传数据。
-2. 初次可选择 CPU 或单 GPU、单进程，启动命令为 `python -u run.py`。强制使用已分配的 GPU 时改为 `python -u run.py --device cuda`。若没有可见 GPU，显式 CUDA 请求将报错。
+2. 初次可选择 CPU 或单 GPU、单进程，启动命令为 `python -u run.py`。平台同时提供运行标识和有效的 CUDA 可见设备列表时，默认要求 CUDA 可用。若环境无法使用已分配的卡，程序会在训练前报错。也可以显式传入 `--device cuda`。
 3. 使用自己的图片时，上传并绑定独立数据材料。让输入根目录直接包含 `train/` 和 `test/`，无需填写服务器路径。若有一层 `my_data/` 外目录，先调整材料结构。预测可提交 `python -u run.py --predict --weights cnn=@data/models/a.pt`。
 4. 取回本次输出目录。后续作业需要使用的权重或检查点，请放进本次选定的输入。复用参数不会自动恢复训练状态。例如将首次演示的 CNN 权重放到输入的 `models/a.pt`，使用 `python -u run.py --synthetic --weights cnn=@data/models/a.pt` 即可在原合成测试集上复评，保留原来的 `--seed`。
 
-平台分配的设备和目录由[适配器](framework/adapters/)处理。显式参数优先。没有绑定数据且未传 `--data` 时，官方入口使用合成示例。平台上传会读取项目忽略规则，私有数据和权重请通过独立输入材料提供。
+[平台适配器](framework/adapters/)读取分配信息与目录，[硬件后端](framework/backends/)核对可用设备。显式参数优先。没有绑定数据且未传 `--data` 时，官方入口使用合成示例。平台上传会读取项目忽略规则，私有数据和权重请通过独立输入材料提供。
 
 ## 哪些文件会随 Git 同步
 

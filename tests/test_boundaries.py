@@ -3,6 +3,7 @@
 import ast
 import subprocess
 import sys
+import tempfile
 import unittest
 from importlib.util import resolve_name
 from pathlib import Path
@@ -26,8 +27,12 @@ def _violations(path, source):
     internal = owner.startswith("framework.")
     for node in ast.walk(ast.parse(source, filename=str(path))):
         if (owner != "framework.adapters" and isinstance(node, ast.Constant)
-                and isinstance(node.value, str) and node.value.startswith("GZU_DISE_")):
+                and isinstance(node.value, str)
+                and (node.value.startswith("GZU_DISE_") or node.value == "CUDA_VISIBLE_DEVICES")):
             yield node.lineno, node.value
+
+        if owner != "framework.backends" and isinstance(node, ast.Attribute) and node.attr == "cuda":
+            yield node.lineno, ast.unparse(node)
 
         for name in _imports(node, package):
             root = name.split(".")[0]
@@ -39,6 +44,10 @@ def _violations(path, source):
                     yield node.lineno, name
                 elif internal and owner != "framework.api" and layer != owner:
                     yield node.lineno, name
+            elif owner != "framework.backends" and layer == "torch.cuda":
+                yield node.lineno, name
+            elif owner == "framework.adapters" and root in {"torch", "ignite"}:
+                yield node.lineno, name
             elif owner == "framework.core" and root not in sys.stdlib_module_names:
                 yield node.lineno, name
 
@@ -59,6 +68,13 @@ class BoundariesTest(unittest.TestCase):
             ("framework/core/x.py", "import os, ignite.engine as e"),
             ("framework/training/x.py", "from .. import adapters"),
             ("framework/adapters/x.py", "from ..api import fit"),
+            ("framework/adapters/x.py", "import torch"),
+            ("framework/backends/x.py", "from .. import training"),
+            ("framework/backends/x.py", "os.getenv('CUDA_VISIBLE_DEVICES')"),
+            ("framework/training/x.py", "from ..backends import cuda"),
+            ("framework/training/x.py", "from torch import cuda as gpu"),
+            ("framework/training/x.py", "torch.cuda.get_rng_state()"),
+            ("framework/api.py", "torch.version.cuda"),
             ("framework/api.py", "from examples import cnn"),
             ("framework/api.py", "import projects.mine"),
             ("examples/x.py", "from framework import training"),
@@ -73,11 +89,21 @@ class BoundariesTest(unittest.TestCase):
     def test_compare_without_site_packages(self):
         code = """
 import sys
-from framework.api import Protocol, evaluate, compare, read_predictions
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+def reject_training_imports(event, args):
+    if event == "import" and args[0] in ("torch", "ignite"):
+        raise AssertionError(args[0])
+sys.addaudithook(reject_training_imports)
+from framework.api import *
 protocol = Protocol("demo", "test", "classification")
 runs = [evaluate(name, int, [("sample", i)], protocol=protocol)
         for i, name in enumerate(("a", "b"))]
 assert compare(runs)["pairs"][0]["disagreements"] == 1
+assert not list(Path.cwd().iterdir())
+reporter("review")
 assert "torch" not in sys.modules and "ignite" not in sys.modules
 """
-        subprocess.run([sys.executable, "-E", "-S", "-B", "-c", code], cwd=ROOT, check=True)
+        with tempfile.TemporaryDirectory() as cwd:
+            subprocess.run([sys.executable, "-E", "-S", "-B", "-c", code, ROOT],
+                           cwd=cwd, check=True)

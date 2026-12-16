@@ -4,6 +4,7 @@ import math
 import random
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import torch
@@ -13,27 +14,6 @@ from torch.optim import Optimizer
 from .weights import _load_strict, _save_new
 
 Step = Callable[[nn.Module, Any, Optimizer, torch.device], Tensor | float]
-
-
-def _rng_state(device: torch.device, loader: Iterable[Any]) -> dict[str, Any]:
-    state = {"python": random.getstate(), "torch": torch.get_rng_state()}
-    if device.type == "cuda":
-        state["cuda"] = torch.cuda.get_rng_state(device)
-    generator = getattr(loader, "generator", None)
-    if isinstance(generator, torch.Generator):
-        state["loader"] = generator.get_state()
-    return state
-
-
-def _restore_rng(state: dict[str, Any], device: torch.device, loader: Iterable[Any]) -> None:
-    if state.keys() != _rng_state(device, loader).keys():
-        raise ValueError("检查点的随机数来源不匹配，请核对设备及 DataLoader.generator")
-    random.setstate(state["python"])
-    torch.set_rng_state(state["torch"])
-    if "cuda" in state:
-        torch.cuda.set_rng_state(state["cuda"], device)
-    if "loader" in state:
-        loader.generator.set_state(state["loader"])
 
 
 def fit(
@@ -47,15 +27,11 @@ def fit(
     step: Step | None = None,
     resume: str | Path | None = None,
     checkpoint: str | Path | None = None,
+    get_rng_state: Callable[[torch.device], dict[str, Tensor]],
+    set_rng_state: Callable[[torch.device, dict[str, Tensor]], None],
+    progress: Callable[..., None] | None = None,
 ) -> list[dict[str, int | float]]:
-    """训练至目标总轮数，返回本次各轮的批损失算术平均值。
-
-    构造优化器前请将模型移到指定设备。默认接收 (输入张量, 目标张量)。
-    自定义 step 收到原始批次，自行搬运数据、清梯度、反向和更新，返回标量损失。
-    checkpoint 仅在末轮完成后写入新文件。续训需保持优化器参数顺序和数据流程。
-    随机状态覆盖 Python、PyTorch CPU、当前 CUDA 设备和 DataLoader.generator，
-    其他随机源、持久 worker 和自定义步骤的额外状态由作者自行管理。
-    """
+    """设备状态与进度记录由调用方提供。"""
     from ignite.engine import Engine
 
     if (loss_fn is None) == (step is None):
@@ -74,6 +50,21 @@ def fit(
     history: list[dict[str, int | float]] = []
     completed = 0
     iterations = 0
+
+    def rng_state() -> dict[str, Any]:
+        state = {"python": random.getstate(), **get_rng_state(target)}
+        generator = getattr(loader, "generator", None)
+        if isinstance(generator, torch.Generator):
+            state["loader"] = generator.get_state()
+        return state
+
+    next_progress = 0.0
+
+    def report(finished: int, **details: Any) -> None:
+        nonlocal next_progress
+        if progress is not None:
+            progress(epoch_completed=finished, epochs_total=epochs, step=iterations, **details)
+            next_progress = monotonic() + 5.0
 
     def update(engine: Engine, batch: Any) -> None:
         nonlocal loss_sum, iterations
@@ -95,6 +86,8 @@ def fit(
             loss.backward()
             optimizer.step()
         loss_sum += value
+        if progress is not None and monotonic() >= next_progress:
+            report(epoch - 1)
 
     optimizer_type = f"{type(optimizer).__module__}.{type(optimizer).__qualname__}"
     if resume is not None:
@@ -109,18 +102,27 @@ def fit(
             raise ValueError("epochs 应大于检查点已完成的轮数")
         _load_strict(model, saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
-        _restore_rng(saved["rng"], target, loader)
+        rng = saved["rng"]
+        if rng.keys() != rng_state().keys():
+            raise ValueError("检查点的随机数来源不匹配，请核对设备及 DataLoader.generator")
+        random.setstate(rng["python"])
+        set_rng_state(target, rng)
+        if "loader" in rng:
+            loader.generator.set_state(rng["loader"])
 
     # 让每轮迭代自然结束。随机采样器可能在最后一次 next() 时仍消耗随机数，
     # 按 len(loader) 提前截断会让续训时的下一轮洗牌与原生循环不同。
     engine = Engine(update)
+    report(completed)
     for epoch in range(completed + 1, epochs + 1):
         model.train()
         loss_sum = 0.0
         state = engine.run((batch for batch in loader), max_epochs=1)
         if not state.iteration:
             raise ValueError("每轮均需要非空、可重复遍历的 loader")
-        history.append({"epoch": epoch, "loss": loss_sum / state.iteration})
+        mean_loss = loss_sum / state.iteration
+        history.append({"epoch": epoch, "loss": mean_loss})
+        report(epoch, metrics={"train.loss": mean_loss})
     if checkpoint is not None:
         _save_new({
             "model": model.state_dict(),
@@ -128,6 +130,7 @@ def fit(
             "optimizer_type": optimizer_type,
             "epoch": epochs,
             "iteration": iterations,
-            "rng": _rng_state(target, loader),
+            "rng": rng_state(),
         }, checkpoint)
+        report(epochs, checkpoint=Path(checkpoint))
     return history

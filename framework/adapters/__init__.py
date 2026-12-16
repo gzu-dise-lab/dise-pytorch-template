@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkdtemp
@@ -47,47 +48,33 @@ def _number(name: str, default: int) -> int:
     return int(value)
 
 
-def _device(requested: str, local_rank: int) -> str:
-    if requested == "cpu":
-        return "cpu"
-    if requested != "auto" and not re.fullmatch(r"cuda(?::[0-9]+)?", requested):
-        raise ValueError("device 仅支持 auto、cpu、cuda 和 cuda:N")
-    try:
-        import torch
-    except ModuleNotFoundError as exc:
-        if exc.name != "torch":
-            raise
-        if requested != "auto":
-            raise RuntimeError("未安装 PyTorch，无法使用 CUDA") from exc
-        return "cpu"
-    # PyTorch 已按 CUDA_VISIBLE_DEVICES 重排逻辑编号。
-    count = torch.cuda.device_count() if torch.cuda.is_available() else 0
-    if requested == "auto" and count == 0:
-        return "cpu"
-    index = int(requested.split(":")[1]) if ":" in requested else local_rank
-    if index >= count:
-        raise RuntimeError(f"cuda:{index} 不可用，当前可见 CUDA 设备数为 {count}")
-    return f"cuda:{index}"
+def platform_run_id() -> str:
+    return _env("GZU_DISE_RUN_ID")
 
 
-def runtime(
-    device: str = "auto",
-    data: str | Path | None = None,
-    out: str | Path | None = None,
+def create_runtime(
+    device: str,
+    data: str | Path | None,
+    out: str | Path | None,
+    select_device: Callable[[str, int], str],
 ) -> Runtime:
-    """解析设备与路径。每次调用在 out 下新建独立目录，输入目录只读。"""
+    """读取平台资源，先核对设备，成功后再创建独立目录。"""
     world = _number("WORLD_SIZE", 1)
     rank = _number("RANK", 0)
     local = _number("LOCAL_RANK", 0)
     if not 0 <= rank < world or local >= world:
         raise ValueError("RANK 和 LOCAL_RANK 应小于 WORLD_SIZE，且 WORLD_SIZE 至少为 1")
-    selected = _device(device, local)
+    run_id = platform_run_id()
+    visible = _env("CUDA_VISIBLE_DEVICES").lower()
+    # 本地用户也常限制可见范围。只在平台作业明确有卡时收紧 auto。
+    if device == "auto" and run_id and visible not in {"", "-1", "none", "nodevfiles", "void"}:
+        device = "cuda"
+    selected = select_device(device, local)
     source = data or _env("GZU_DISE_DATA_DIR")
     base = Path(out or _env("GZU_DISE_RESULTS_DIR") or "runs")
     if source and base.resolve().is_relative_to(Path(source).resolve()):
         raise ValueError("输出目录不能位于只读输入目录内，请指定其他 out")
     base.mkdir(parents=True, exist_ok=True)
-    run_id = _env("GZU_DISE_RUN_ID")
     prefix = run_id if re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,95}", run_id) else "run"
     output = Path(mkdtemp(prefix=f"{prefix}-rank{rank}-", dir=base))
     return Runtime(selected, Path(source or "data"), output, run_id or output.name,
