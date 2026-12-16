@@ -1,17 +1,51 @@
 # 本地环境
 .venv/
+venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
 .DS_Store
+Thumbs.db
 .env
+.env.*
+!.env.example
+!.env.*.example
+*.log
+*.egg-info/
+/build/
+/dist/
 
-# 平台上传也会读取这些规则。请把私有数据和输入权重作为独立材料提供。
+# 平台上传也会读取这些规则。私有数据和权重通过独立输入材料提供。
 /data/
 /runs/
-/.gzu-dise/
+/outputs/
+/checkpoints/
+/logs/
+/wandb/
+/mlruns/
+.gzu-dise/
+
+# 保留 projects/ 下的模型、配置、数据读取代码和对照实验。
+# 只匹配每个实验的约定目录，避免排除 src/data/ 等源码包。
+/projects/*/data/*
+!/projects/*/data/*.py
+/projects/*/runs/
+/projects/*/outputs/
+/projects/*/checkpoints/
+/projects/*/logs/
+/projects/*/wandb/
+/projects/*/mlruns/
+
+# 各层目录中的模型产物
 *.pt
 *.pth
 *.ckpt
 *.safetensors
+*.onnx
+*.tfevents.*

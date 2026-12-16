@@ -103,11 +103,23 @@ python compare.py a.csv b.csv --dataset pavement --version v1 --split test --tas
 3. 使用自己的图片时，上传并绑定独立数据材料。让输入根目录直接包含 `train/` 和 `test/`，无需填写服务器路径。若有一层 `my_data/` 外目录，先调整材料结构。预测可提交 `python -u run.py --predict --weights cnn=@data/models/a.pt`。
 4. 取回本次输出目录。后续作业需要使用的权重或检查点，请放进本次选定的输入。复用参数不会自动恢复训练状态。例如将首次演示的 CNN 权重放到输入的 `models/a.pt`，使用 `python -u run.py --synthetic --weights cnn=@data/models/a.pt` 即可在原合成测试集上复评，保留原来的 `--seed`。
 
-平台分配的设备和目录由[适配器](framework/adapters/)处理。显式参数优先。没有绑定数据且未传 `--data` 时，官方入口使用合成示例。平台上传会读取项目忽略规则，本模板默认排除根目录 `data/`、`runs/` 以及常见权重文件。私有数据请留在公开 Fork 之外。
+平台分配的设备和目录由[适配器](framework/adapters/)处理。显式参数优先。没有绑定数据且未传 `--data` 时，官方入口使用合成示例。平台上传会读取项目忽略规则，私有数据和权重请通过独立输入材料提供。
+
+## 哪些文件会随 Git 同步
+
+根目录的 [`.gitignore`](.gitignore) 由官方维护。把自定义规则写在个人项目的 `projects/<项目名>/.gitignore` 中，这样更新模板时不必反复合并同一个文件。
+
+| 文件位置 | 默认行为 |
+|---|---|
+| `projects/<项目名>/` 中的模型、训练脚本、配置、依赖、对照实验 | 由自己的 Fork 跟踪，官方更新不占用这些路径 |
+| 仓库根目录或各项目下的 `data/`、`runs/`、`outputs/`、`checkpoints/`、`logs/` | 忽略数据和生成物。实验的数据读取代码建议放在 `data.py` 或 `src/data/` |
+| 本地虚拟环境、缓存、平台下载记录、日志、`.env` 和常见模型权重 | 默认忽略。可提交不含真实凭据的 `.env.example` |
+
+若一个路径只需要在本机从 Git 排除、仍要参与平台文件夹上传，可把规则写到本机的 `.git/info/exclude`。忽略规则不影响已经提交的文件。公开 Fork 提交前仍需检查 `git status --short`，尤其是放在自定义路径中的原始数据。
 
 ## 同步官方更新
 
-在个人 Fork 中，`origin` 指向自己的仓库，`upstream` 指向官方仓库。先提交需要保留的项目改动，再合并官方 `master` 分支。
+直接克隆官方仓库时，在模板根目录运行 `git pull --ff-only` 即可更新。若有个人实验提交，推荐使用 Fork。在个人 Fork 中，`origin` 指向自己的仓库，`upstream` 指向官方仓库。先提交需要保留的项目改动，再合并官方 `master` 分支。
 
 ```sh
 git remote add upstream https://github.com/gzu-dise-lab/dise-pytorch-template.git
