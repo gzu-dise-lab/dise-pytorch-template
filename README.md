@@ -2,7 +2,7 @@
 
 用同一份代码在本机 CPU、单卡 CUDA 或 GZU-DISE 上运行实验。可以只训练一个模型，只加载已有权重，或把不同项目的预测放在一起，找出哪些样本的判断变了。
 
-准备长期维护实验时，请先 [Fork 到自己的账号](https://github.com/gzu-dise-lab/dise-pytorch-template/fork)，再克隆自己的 Fork。只想试跑时，可以直接克隆官方仓库。
+保密研究建议使用[独立私有仓库](#同步官方更新)。公开研究可以 [Fork 到自己的账号](https://github.com/gzu-dise-lab/dise-pytorch-template/fork)，再克隆自己的 Fork。只想试跑时，可以直接克隆官方仓库。
 
 ```sh
 git clone https://github.com/gzu-dise-lab/dise-pytorch-template.git
@@ -119,7 +119,7 @@ python compare.py a.csv b.csv --dataset pavement --version v1 --split test --tas
 
 | 文件位置 | 默认行为 |
 |---|---|
-| `projects/<项目名>/` 中的模型、训练脚本、配置、依赖、对照实验 | 由自己的 Fork 跟踪，官方更新不占用这些路径 |
+| `projects/<项目名>/` 中的模型、训练脚本、配置、依赖、对照实验 | 由自己的仓库跟踪，官方更新不占用这些路径 |
 | 仓库根目录或各项目下的 `data/`、`runs/`、`outputs/`、`checkpoints/`、`logs/` | 忽略数据和生成物。实验的数据读取代码建议放在 `data.py` 或 `src/data/` |
 | 本地虚拟环境、缓存、平台下载记录、日志、`.env` 和常见模型权重 | 默认忽略。可提交不含真实凭据的 `.env.example` |
 
@@ -127,14 +127,25 @@ python compare.py a.csv b.csv --dataset pavement --version v1 --split test --tas
 
 ## 同步官方更新
 
-直接克隆官方仓库时，在模板根目录运行 `git pull --ff-only` 即可更新。若有个人实验提交，推荐使用 Fork。在个人 Fork 中，`origin` 指向自己的仓库，`upstream` 指向官方仓库。先提交需要保留的项目改动，再合并官方 `master` 分支。
+在本地仓库根目录运行一条命令即可更新当前分支。公开 Fork、直接克隆和保留模板提交历史的独立私有仓库都适用。需要 Git 2.38 或更新版本和 Python 3，无需安装训练依赖。
 
 ```sh
-git remote add upstream https://github.com/gzu-dise-lab/dise-pytorch-template.git
-git fetch upstream
-git merge upstream/master
+python update.py
 ```
 
-以后只需执行后两条。官方更新不在 `projects/` 中写文件。若自行修改了官方维护的相同文件，Git 仍可能要求处理冲突。同步后可运行 `python -B -m unittest discover -s tests`，再复评一组自己的固定样本。
+脚本直接获取官方 `master`，无需配置 `upstream`，不会修改远端配置或推送代码。请先用 `git status` 检查未保存的工作。遇到未提交或未跟踪的文件、预合并冲突、新增路径与本地数据重名或合并结果涉及 `projects/` 时，脚本会在合并前停止。分支已经分叉时，Git 会创建本地合并提交，请先配置 Git 用户名和邮箱。
+
+**首次建立私有仓库**时，在 GitHub 创建空的 Private 仓库，不初始化 README。将下面的地址替换成自己的私有仓库地址。请保留完整的克隆历史，下载 ZIP 或通过 Use this template 新建的仓库缺少合并所需的共同历史。
+
+```sh
+git clone https://github.com/gzu-dise-lab/dise-pytorch-template.git my-lab
+cd my-lab
+git remote set-url origin https://github.com/YOUR-ACCOUNT/my-lab.git
+git remote -v
+```
+
+确认 `origin` 指向自己的私有仓库后，执行 `git push -u origin master`。已有独立仓库且配置好个人远端的用户可跳过这一步。
+
+**旧版用户**若已有官方 `upstream`，可在工作区干净时执行一次 `git fetch upstream` 和 `git merge upstream/master` 获取脚本。以后只需运行 `python update.py`。更新后可运行 `python -B -m unittest discover -s tests`，再复评一组自己的固定样本。
 
 维护约定见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)。可通过 `python run.py --help`、`python compare.py --help` 查看完整参数。
