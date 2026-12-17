@@ -39,6 +39,9 @@ class ReportingExamplesTest(unittest.TestCase):
         self.assertEqual(summary["schema"], "dise.experiment.v1")
         self.assertEqual(summary["run_id"], run["run_id"])
         self.assertEqual((summary["device"], summary["precision"]), ("cpu", "float32"))
+        self.assertEqual(run["performance"]["precision"], summary["precision"])
+        self.assertEqual(run["performance"]["resources"]["device"], "cpu")
+        self.assertEqual(run["performance"]["num_workers"], 0)
         tasks = summary["tasks"]
         self.assertEqual(set(tasks), {"mlp", "cnn", "comparison"})
         self.assertTrue(all(t["phase"] == "completed" for t in tasks.values()))

@@ -33,15 +33,16 @@
 
 ## 实验摘要和指标历史
 
-每次运行创建一个 `reporter`，同一输出目录由一个进程写入。假设已有 `ctx = runtime()`、放在 `ctx.device` 上的模型 `model`、对应的优化器 `optimizer`、数据加载器 `loader` 和损失函数 `loss_fn`。示例使用 FP32，`precision` 请按实际计算精度填写，不确定时可省略。
+每次运行创建一个 `reporter`，同一输出目录由一个进程写入。假设已有 `ctx = runtime()`、放在 `ctx.device` 上的模型 `model`、对应的优化器 `optimizer`、数据加载器 `loader` 和损失函数 `loss_fn`。`precision` 请按实际计算精度填写，不确定时可省略。
 
 ```python
-from framework.api import fit, reporter
+from framework.api import fit, performance_plan, reporter
 
-report = reporter(ctx, precision="float32")
+plan = performance_plan(ctx.device)
+report = reporter(ctx, precision=plan.precision)
 with report.task("baseline") as task:
     history = fit(model, loader, optimizer, loss_fn, epochs=3, device=ctx.device,
-                  checkpoint=ctx.output_dir / "checkpoint.pt", task=task)
+                  policy=plan, checkpoint=ctx.output_dir / "checkpoint.pt", task=task)
 ```
 
 传入 `task` 后，`fit` 自动记录已完成轮数 `epoch_completed`、目标总轮数 `epochs_total`、累计批次数 `step` 和每轮的 `train.loss`。长轮次中，批次结束时若距上次报告已满 5 秒，则更新一次步数。每轮结束和检查点写完时都会立即更新。省略 `task` 时，训练器不创建实验记录。
@@ -74,6 +75,62 @@ with report.task("custom") as task:
 
 向 `task.update` 传入 `weights`、`checkpoint`、`predictions` 或 `report` 时，文件须已写完且位于本次输出目录内。传入的相对路径从工作目录解析，摘要中的路径相对于 `dise.json` 所在目录。纯权重用 `weights` 记录。外部输入路径、原始样本和标签请勿写入任务名或指标名。
 
+## 训练加速与资源策略
+
+**默认步骤。** 传入 `device=ctx.device` 的 `fit` 默认自动选择训练精度和非阻塞传输。框架不重建用户的加载器。若希望同时自动配置 DataLoader，请在创建加载器前解析一次策略。下例假定已有 map-style 数据集、模型、批量大小和损失函数。
+
+```python
+import torch
+from framework.api import accelerator, fit, performance_plan, runtime
+
+ctx = runtime()
+plan = performance_plan(ctx.device)
+loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, **plan.loader_kwargs())
+model = model.to(ctx.device)
+optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
+fit(model, loader, optimizer, loss_fn, epochs=3, device=ctx.device, policy=plan)
+```
+
+**独立循环。** 可以用以下代码替换最后一行，不需要 Ignite。每个优化器单独创建一个工具实例。自定义 `step` 可通过闭包使用同样的对象，见 [starter](../examples/starter/run.py)。自定义步骤负责完整更新，调用 `fit(step=...)` 时省略 `policy`。
+
+```python
+engine = accelerator(plan)
+model.train()
+for epoch in range(3):
+    for x, y in loader:
+        optimizer.zero_grad(set_to_none=True)
+        x, y = engine.move(x), engine.move(y)
+        with engine.autocast():
+            loss = loss_fn(model(x), y)
+        engine.backward(loss)
+        # 如需裁剪梯度，先调用 engine.unscale_(optimizer)，再做裁剪。
+        engine.step(optimizer)
+```
+
+可分别使用 `move`、`autocast` 等能力。FP16 训练请配套使用 `backward` 和 `step`。自写循环或自定义步骤应自行检查数值、保存 `engine.state_dict()`，续训时调用 `engine.load_state_dict(...)`。模型权重、优化器和随机状态另行保存。
+
+**覆盖策略。** 可传 `PerformancePolicy(precision="float32", num_workers=0)` 固定选项，也可按每次启动时的资源快照作出决策。下例假定项目已经估算出每批解码后约 32 MiB，显存充足时优先采用 FP32 研究精度敏感性。该阈值仅为项目示例。
+
+```python
+from framework.api import PerformancePolicy, Resources
+
+def choose(info: Resources) -> PerformancePolicy:
+    enough = (info.free_vram or 0) >= 24 * 1024**3
+    return PerformancePolicy(precision="float32" if enough else "auto",
+                             batch_bytes=32 * 1024**2)
+
+plan = performance_plan(ctx.device, choose)
+```
+
+| 选项 | 自动行为 |
+|---|---|
+| `precision` | 支持 `auto`、`bf16`、`fp16`、`float32`。优先原生 BF16，其次支持的 FP16，最后 FP32。显式指定不支持的精度会报错 |
+| `non_blocking`、`pin_memory` | CUDA 默认请求非阻塞搬运，主存足够时建议 DataLoader 锁页。传输与计算能否重叠取决于输入和执行流水线 |
+| `num_workers` | 预留一个逻辑 CPU，自动最多 4 个加载进程，按可用主存的四分之一估算预算，每进程暂估 256 MiB，另计预取批次和锁页副本 |
+| `batch_bytes`、`prefetch_factor` | 默认每批估算 64 MiB，按主存选择每进程 1 或 2 批，并根据 Linux 共享内存限制自动进程数。零进程时不传预取参数 |
+
+`plan.resources` 的内存量以字节计。Linux 从 CPU 亲和性、cgroup v2 配额、可用主存和 `/dev/shm` 取值。无法估计可用主存时默认关闭多进程与锁页。快照不等于独占配额，多个作业可能共享资源。自动策略不改变训练批量、学习率或模型结构。显存总量和空闲量可供用户策略读取，单靠显存无法推断训练峰值。对于未分片的 IterableDataset 或不能多进程访问的数据源，请指定 `num_workers=0`。
+
 ## 训练和权重
 
 **默认更新。** 先将模型放在目标设备，再用该模型的参数构造优化器。调用 `fit(model, loader, optimizer, loss_fn, epochs=3, device=ctx.device)`。批次为两个张量组成的输入与真值，损失函数返回标量张量。返回值仅包含本次实际运行的各轮记录，`loss` 是批损失的算术平均。最后一批较短时，它和每个样本等权的平均值可能不同。
@@ -88,7 +145,7 @@ with report.task("custom") as task:
 | 末轮归档 | 给 `fit` 指定 `checkpoint=新路径`。末轮完成后写出模型、优化器状态与类型、已完成轮数和步数以及随机状态。中途停止时没有自动保存 |
 | 从末轮继续 | `resume=已有检查点`，将目标总轮数设为更大的值。若还要保存，另指定一个新的 `checkpoint` 路径。只有模型参数时可以初始化新实验 |
 
-恢复覆盖 Python 随机数、PyTorch CPU、当前 CUDA 设备，以及 DataLoader 显式使用的生成器。保持数据、优化器参数顺序、模型、训练步骤与随机源一致。调度器、混合精度缩放器、NumPy 状态、持久 worker 及自定义步骤的额外状态由项目管理。不同设备或不同软件版本的结果可能变化。
+恢复覆盖 Python 随机数、PyTorch CPU、当前 CUDA 设备，以及 DataLoader 显式使用的生成器。保持数据、优化器参数顺序、模型、训练步骤与随机源一致。默认步骤将精度和 FP16 缩放器写入检查点的 `acceleration`。旧检查点可继续加载。恢复时使用本次策略，仅 FP16 到 FP16 恢复缩放状态。调度器、NumPy 状态、持久 worker 及自定义步骤的额外状态由项目管理。不同设备或不同软件版本的结果可能变化。
 
 ## 评估和对比
 

@@ -36,6 +36,16 @@ python run.py
 
 MLP 也会生成相应文件。只运行一个模型时省略对比目录。每次运行在 `runs/` 或指定的输出根目录下新建独立子目录，保留历史结果。
 
+### 训练加速与复现
+
+默认命令会在作业启动时探测实际分配的设备。支持原生 BF16 的 CUDA 卡（例如运行环境支持的 RTX 5090 D）优先用 BF16 混合精度，其他支持 FP16 加速的 CUDA 卡使用 FP16 和梯度缩放，CPU 使用 FP32。权重复评和预测保持 FP32。训练精度变化可能影响实验结果。复现旧版训练时可显式指定原设置。
+
+```sh
+python run.py --precision float32 --workers 0 --no-pin-memory --no-non-blocking
+```
+
+图片示例会按可用 CPU、主存和共享内存选择加载进程数与预取深度。合成数据默认不启动额外进程。查看输出的 `run.json` 中的 `performance` 可核对设备能力、可用资源和本次配置。如何接入已有 DataLoader、独立训练循环或自定义策略，见[加速接口](docs/api.md#训练加速与资源策略)。
+
 ### 训练期间查看进度
 
 打开控制台打印的输出目录，查看 `dise.json`。例如，`tasks.cnn.epoch_completed` 表示已经训练完的轮数，`tasks.cnn.checkpoint.epoch_completed` 表示已写入检查点的轮数。当前标准训练器只在末轮完成后保存检查点。仅看到进度，不能据此恢复训练。

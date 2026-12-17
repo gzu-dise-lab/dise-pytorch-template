@@ -3,6 +3,7 @@
 import gc
 import json
 import platform
+from dataclasses import asdict
 from argparse import Namespace
 from collections.abc import Callable
 from pathlib import Path
@@ -12,7 +13,7 @@ from torch import nn
 
 from examples import cnn, data, folders, mlp
 from framework.api import (
-    Protocol, compare, device_info, evaluate, fit, input_path, load_weights, reporter,
+    PerformancePolicy, performance_plan, Protocol, compare, device_info, evaluate, fit, input_path, load_weights, reporter,
     runtime, save_weights, write_predictions, write_report,
 )
 
@@ -40,8 +41,17 @@ def run(args: Namespace) -> Path:
     if env.device == "cpu":
         torch.set_num_threads(1)
 
-    report = reporter(env, precision="float32")
     use_images = env.has_data and not args.synthetic
+    # 合成数据已在内存中，避免为微小批次启动多个加载进程。
+    policy = PerformancePolicy(
+        precision=args.precision, non_blocking=args.non_blocking, pin_memory=args.pin_memory,
+        num_workers=0 if args.workers is None and not use_images else args.workers,
+        batch_bytes=32 * (16 * 16 * 4 + 8),
+    )
+    plan = performance_plan(env.device, policy) if not args.weights else None
+    report = reporter(env, precision=plan.precision if plan else "float32")
+    if plan:
+        print(f"训练策略 {plan}")
     if use_images:
         images, targets = folders.samples(env.data_dir, args.predict)
         dataset = args.dataset_id or str(env.data_dir.resolve())
@@ -76,11 +86,11 @@ def run(args: Namespace) -> Path:
                 info.update(mode="predict" if args.predict else "evaluate", weights=str(weights.resolve()))
             else:
                 resume = input_path(args.resume, env.data_dir) if args.resume else None
-                loader = (folders.training_loader(env.data_dir, args.seed) if use_images
-                          else data.training_loader(args.seed))
+                loader = (folders.training_loader(env.data_dir, args.seed, **plan.loader_kwargs()) if use_images
+                          else data.training_loader(args.seed, **plan.loader_kwargs()))
                 optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
                 history = fit(model, loader, optimizer, nn.CrossEntropyLoss(),
-                              epochs=args.epochs, device=env.device, resume=resume,
+                              epochs=args.epochs, device=env.device, resume=resume, policy=plan,
                               checkpoint=directory / "checkpoint.pt", task=task)
                 saved = directory / "weights.pt"
                 save_weights(model, saved)
@@ -125,6 +135,8 @@ def run(args: Namespace) -> Path:
                    python_version=platform.python_version(), torch_version=str(torch.__version__),
                    cuda_version=device_info(env.device)["cuda_version"], seed=args.seed,
                    split=protocol.split, count=len(images), runs=runs)
+    if plan:
+        summary["performance"] = asdict(plan)
     with (env.output_dir / "run.json").open("x", encoding="utf-8") as stream:
         json.dump(summary, stream, indent=2, ensure_ascii=False, allow_nan=False)
     return env.output_dir

@@ -37,10 +37,10 @@ class LabeledImages(Dataset):
         return _read_image(path), label
 
 
-def training_loader(root: Path, seed: int) -> DataLoader:
+def training_loader(root: Path, seed: int, **options: int | bool) -> DataLoader:
     """按种子打乱训练集，防止批次只包含同一类别。"""
     return DataLoader(LabeledImages(root / "train"), batch_size=32, shuffle=True,
-                      generator=torch.Generator().manual_seed(seed))
+                      generator=torch.Generator().manual_seed(seed), **options)
 
 
 def samples(root: Path, predict: bool) -> tuple[dict[str, torch.Tensor], dict[str, int] | None]:

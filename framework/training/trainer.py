@@ -11,6 +11,7 @@ import torch
 from torch import Tensor, nn
 from torch.optim import Optimizer
 
+from .acceleration import Accelerator
 from .weights import _load_strict, _save_new
 
 Step = Callable[[nn.Module, Any, Optimizer, torch.device], Tensor | float]
@@ -27,6 +28,7 @@ def fit(
     step: Step | None = None,
     resume: str | Path | None = None,
     checkpoint: str | Path | None = None,
+    accelerator: Accelerator | None = None,
     get_rng_state: Callable[[torch.device], dict[str, Tensor]],
     set_rng_state: Callable[[torch.device, dict[str, Tensor]], None],
     progress: Callable[..., None] | None = None,
@@ -42,6 +44,8 @@ def fit(
         raise FileExistsError(checkpoint)
 
     target = torch.device(device)
+    if step is None and accelerator is None:
+        accelerator = Accelerator(target, "float32", False)
     model.to(target)
     parameters = set(model.parameters())
     if any(p not in parameters for group in optimizer.param_groups for p in group["params"]):
@@ -72,7 +76,10 @@ def fit(
         if step is None:
             inputs, targets = batch
             optimizer.zero_grad()
-            loss = loss_fn(model(inputs.to(target)), targets.to(target))
+            assert accelerator is not None
+            inputs, targets = accelerator.move(inputs), accelerator.move(targets)
+            with accelerator.autocast():
+                loss = loss_fn(model(inputs), targets)
         else:
             loss = step(model, batch, optimizer, target)
 
@@ -83,8 +90,8 @@ def fit(
         if not math.isfinite(value):
             raise FloatingPointError(f"{where} loss={value}")
         if step is None:
-            loss.backward()
-            optimizer.step()
+            accelerator.backward(loss)
+            accelerator.step(optimizer)
         loss_sum += value
         if progress is not None and monotonic() >= next_progress:
             report(epoch - 1)
@@ -102,6 +109,8 @@ def fit(
             raise ValueError("epochs 应大于检查点已完成的轮数")
         _load_strict(model, saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
+        if accelerator is not None:
+            accelerator.load_state_dict(saved.get("acceleration", {}))
         rng = saved["rng"]
         if rng.keys() != rng_state().keys():
             raise ValueError("检查点的随机数来源不匹配，请核对设备及 DataLoader.generator")
@@ -131,6 +140,7 @@ def fit(
             "epoch": epochs,
             "iteration": iterations,
             "rng": rng_state(),
+            "acceleration": accelerator.state_dict() if accelerator is not None else {},
         }, checkpoint)
         report(epochs, checkpoint=Path(checkpoint))
     return history

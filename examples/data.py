@@ -15,10 +15,10 @@ def _images(count: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
     return images.clamp(-1, 1), labels
 
 
-def training_loader(seed: int) -> DataLoader:
+def training_loader(seed: int, **options: int | bool) -> DataLoader:
     """每个模型按相同顺序读取同一批样本，固定批次便于演示续训。"""
     images, labels = _images(256, 2 * seed)
-    return DataLoader(TensorDataset(images, labels), batch_size=32)
+    return DataLoader(TensorDataset(images, labels), batch_size=32, **options)
 
 
 def test_samples(seed: int) -> tuple[dict[str, torch.Tensor], dict[str, int]]:

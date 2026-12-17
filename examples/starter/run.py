@@ -7,21 +7,10 @@ import torch
 from torch import Tensor, nn
 from torch.optim import Optimizer
 
-from framework.api import Protocol, evaluate, fit, reporter, runtime, save_weights, write_predictions
-
-
-def step(model: nn.Module, batch: tuple[Tensor, Tensor],
-         optimizer: Optimizer, device: torch.device) -> Tensor:
-    """自定义步骤负责完整更新。模型输出为每个点的两个类别得分。"""
-    x, y = batch
-    optimizer.zero_grad()
-    logits = model(x.to(device))
-    loss = nn.functional.cross_entropy(logits, y.to(device))
-    if not torch.isfinite(loss):
-        raise FloatingPointError("训练损失非有限，已停止更新")
-    loss.backward()
-    optimizer.step()
-    return loss.detach()
+from framework.api import (
+    PerformancePolicy, Protocol, accelerator, evaluate, fit, performance_plan, reporter,
+    runtime, save_weights, write_predictions,
+)
 
 
 def main() -> None:
@@ -44,7 +33,24 @@ def main() -> None:
     inputs = [("a", torch.tensor([-1., -1.])), ("b", torch.tensor([1., 1.]))]
     targets = {"a": 0, "b": 1}
 
-    report = reporter(ctx, precision="float32")
+    plan = performance_plan(ctx.device, PerformancePolicy(num_workers=0, pin_memory=False))
+    engine = accelerator(plan)
+
+    def step(model: nn.Module, batch: tuple[Tensor, Tensor],
+             optimizer: Optimizer, device: torch.device) -> Tensor:
+        """自定义步骤负责完整更新。模型输出为每个点的两个类别得分。"""
+        x, y = batch
+        optimizer.zero_grad()
+        with engine.autocast():
+            logits = model(engine.move(x))
+            loss = nn.functional.cross_entropy(logits, engine.move(y))
+        if not torch.isfinite(loss):
+            raise FloatingPointError("训练损失非有限，已停止更新")
+        engine.backward(loss)
+        engine.step(optimizer)
+        return loss.detach()
+
+    report = reporter(ctx, precision=plan.precision)
     with report.task("linear") as task:
         model = nn.Linear(2, 2).to(ctx.device)
         optimizer = torch.optim.SGD(model.parameters(), lr=0.5)

@@ -19,6 +19,10 @@ def main(argv: list[str] | None = None) -> Path:
         description=__doc__, epilog="权重和续训路径默认相对工作目录，@data/ 表示输入目录。"
     )
     parser.add_argument("--device", default="auto", help="auto / cpu / cuda:0")
+    parser.add_argument("--precision", choices=("auto", "float32", "bf16", "fp16"), default="auto")
+    parser.add_argument("--workers", type=int, help="训练数据加载进程数，0 为主进程加载")
+    parser.add_argument("--pin-memory", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--non-blocking", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--data", type=Path, help="图片根目录，未提供输入时使用合成数据")
     parser.add_argument("--synthetic", action="store_true",
                         help="使用合成样本，仍可从 @data/ 读取权重和检查点")

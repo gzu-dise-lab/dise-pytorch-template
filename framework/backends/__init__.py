@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from . import cpu, cuda
+from .resources import Resources, available_shared_memory, host_resources
 
 if TYPE_CHECKING:
     import torch
@@ -52,3 +53,23 @@ def set_rng_state(device: torch.device, state: dict[str, torch.Tensor]) -> None:
     cpu.set_rng_state(state["torch"])
     if device.type == "cuda":
         cuda.set_rng_state(device, state["cuda"])
+
+
+def probe_resources(device: str | torch.device) -> Resources:
+    """只读取所选设备和当前进程资源，不分配训练张量。"""
+    import torch
+
+    target = torch.device(device)
+    count, memory = host_resources()
+    extra = cuda.capabilities(target) if target.type == "cuda" else {}
+    return Resources(str(target), device_name(target), count, memory,
+                     shared_memory=available_shared_memory(), **extra)
+
+
+def make_scaler(device: str, precision: str) -> object | None:
+    """只有 FP16 训练需要动态梯度缩放。"""
+    if precision != "fp16":
+        return None
+    if device.startswith("cuda"):
+        return cuda.grad_scaler()
+    raise ValueError(f"{device} 不支持 FP16 梯度缩放")
